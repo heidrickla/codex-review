@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["framing_wrong", "recommendation", "reasoning", "evidence", "gives_up", "not_yet"],
+  "properties": {
+    "framing_wrong": { "type": "string", "description": "Empty if the question is framed right; otherwise the argument that it is not" },
+    "recommendation": { "type": "string" },
+    "reasoning": { "type": "string" },
+    "evidence": { "type": "array", "items": { "type": "string", "description": "file:line and what it shows" } },
+    "gives_up": { "type": "string", "description": "What the recommendation costs or rules out" },
+    "not_yet": { "type": "string", "description": "Empty, or what is missing before deciding" }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "codex-review",
+  "version": "0.1.0",
+  "description": "Has the Codex CLI review your commits, checks every finding against the code, and gets stricter each time the same code comes back for review.",
+  "author": { "name": "Lewis Heidrick", "url": "https://github.com/heidrickla" },
+  "homepage": "https://github.com/heidrickla/codex-review",
+  "repository": "https://github.com/heidrickla/codex-review",
+  "license": "MIT",
+  "keywords": ["codex", "code-review", "review"]
+}

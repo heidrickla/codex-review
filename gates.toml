@@ -1,0 +1,21 @@
+# The checks a change lands under. Each command's own exit decides.
+
+[[gate]]
+name = "diff"
+command = ["git", "diff", "--cached", "--check"]
+
+[[gate]]
+name = "plugin-validate"
+command = ["claude", "plugin", "validate", "--strict", "."]
+
+[[gate]]
+name = "review-evidence"
+command = ["python3", "scripts/review_evidence.py", "--selftest"]
+
+[[gate]]
+name = "review-runs"
+command = ["python3", "scripts/review_runs.py", "--selftest"]
+
+[[gate]]
+name = "tests"
+command = ["python3", "-m", "unittest", "discover", "tests"]

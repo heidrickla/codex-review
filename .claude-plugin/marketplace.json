@@ -1,0 +1,13 @@
+{
+  "name": "codex-review",
+  "owner": { "name": "heidrickla" },
+  "metadata": { "description": "Code review by the Codex CLI, run and checked by Claude Code." },
+  "plugins": [
+    {
+      "name": "codex-review",
+      "source": "./",
+      "description": "Has the Codex CLI review your commits, checks every finding against the code, and gets stricter each time the same code comes back for review.",
+      "category": "development"
+    }
+  ]
+}

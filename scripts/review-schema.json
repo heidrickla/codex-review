@@ -1,0 +1,158 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "summary",
+    "fix_verdicts",
+    "findings",
+    "areas_checked_clean"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "areas_checked_clean": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "fix_verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "verdict",
+          "invariant",
+          "gap_root_cause",
+          "reasoning",
+          "evidence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "closed",
+              "partly_closed",
+              "open"
+            ]
+          },
+          "invariant": {
+            "type": "string",
+            "description": "The property the fix must make hold on every path, for every input"
+          },
+          "gap_root_cause": {
+            "type": "string",
+            "description": "Empty when closed. Otherwise why the fix leaves the invariant broken for a whole class of inputs, and the change that closes the class"
+          },
+          "reasoning": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "category",
+          "severity",
+          "confidence",
+          "title",
+          "file",
+          "line",
+          "quote",
+          "scenario",
+          "ordinary_trigger",
+          "evidence",
+          "invariant",
+          "root_cause",
+          "instances",
+          "fix"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "bug",
+              "security"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "likely",
+              "speculative"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "quote": {
+            "type": "string",
+            "description": "The source line or lines at file:line that show the defect, copied verbatim"
+          },
+          "scenario": {
+            "type": "string"
+          },
+          "ordinary_trigger": {
+            "type": "string",
+            "description": "The ordinary use that hits this: who (a person or a cooperative agent) doing what normal work. 'none' when only a deliberate attack, a contrived sequence or a chain of independent faults reaches it."
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "invariant": {
+            "type": "string",
+            "description": "The property the code must hold on every path"
+          },
+          "root_cause": {
+            "type": "string",
+            "description": "Why the code allows this whole class of defect, not this one instance"
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every place in scope the same root cause produces a defect, as file:line and one line each"
+          },
+          "fix": {
+            "type": "string",
+            "description": "The change that makes the invariant hold on every path; a case added to a list is not a fix"
+          }
+        }
+      }
+    }
+  }
+}
