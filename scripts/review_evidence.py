@@ -34,6 +34,7 @@ import argparse
 import bisect
 import contextlib
 import fcntl
+import functools
 import hashlib
 import itertools
 import json
@@ -43,7 +44,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import TextIO
 
@@ -91,16 +92,23 @@ def _norm(text: str) -> str:
     return " ".join(text.split())
 
 
-def check_quote(repo: Path, head: str, finding: dict) -> str:
+def committed(repo: Path, head: str, file: str) -> str | None:
+    """The file as it stands in a commit; None when the commit has no such file."""
+    try:
+        return _git(repo, "cat-file", "blob", f"{head}:{file}").decode(errors="replace")
+    except (subprocess.CalledProcessError, ValueError):
+        return None
+
+
+def check_quote(finding: dict, source: str | None) -> str:
+    """Where the finding's quote starts in the text of the file it names."""
     quote = _norm(finding["quote"])
     if not quote:
         return "not-found (no quote)"
-    try:
-        lines = _git(repo, "cat-file", "blob", f"{head}:{finding['file']}").decode(errors="replace").splitlines()
-    except (subprocess.CalledProcessError, ValueError):
+    if source is None:
         return "file-missing"
     # The file as one line of single spaces, and where in it each word's source line begins.
-    words = [(word, number) for number, line in enumerate(lines, 1) for word in line.split()]
+    words = [(word, number) for number, line in enumerate(source.splitlines(), 1) for word in line.split()]
     text = " ".join(word for word, _ in words)
     starts = list(itertools.accumulate((len(word) + 1 for word, _ in words), initial=0))
     found = [words[bisect.bisect_right(starts, at.start()) - 1][1] for at in re.finditer(f"(?={re.escape(quote)})", text)]
@@ -109,10 +117,11 @@ def check_quote(repo: Path, head: str, finding: dict) -> str:
     return f"moved (line {found[0]})" if found else "not-found"
 
 
-def quotes(findings: list[dict], repo: Path, head: str) -> int:
+def quotes(findings: list[dict], read: Callable[[str], str | None]) -> int:
+    """`read` gives the text of a file as the reviewer saw it, or None."""
     failed = 0
     for f in findings:
-        status = check_quote(repo, head, f)
+        status = check_quote(f, read(f["file"]))
         failed += status != "at-line"
         print(f"{f.get('id', '?'):<6} {f.get('file')}:{f.get('line')}  {status}")
     print(f"{len(findings)} findings, {len(findings) - failed} at their line, {failed} not")
@@ -366,6 +375,7 @@ def check_requirements() -> None:
 SUBJECT = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 SWEEP_TIMEOUT = 60
 DEFAULT_MODEL = "default"
+CODEX_CONFIG = "config"
 
 
 def state_dir() -> Path:
@@ -627,7 +637,7 @@ def start(args: argparse.Namespace, repo: Path, run: Path, binding: dict, prompt
     with review_runs.launcher(run, {"repository": binding["repository"], "model": args.model, "effort": args.effort}):
         with (run / "events.jsonl").open("wb") as events, (run / "stderr").open("wb") as stderr:
             try:
-                command = [*codex_command(), "exec", "--sandbox", args.sandbox, "-C", str(repo),
+                command = [*codex_command(), "exec", *([] if args.sandbox == CODEX_CONFIG else ["--sandbox", args.sandbox]), "-C", str(repo),
                            *([] if args.model == DEFAULT_MODEL else ["-m", args.model]), "-c", f"model_reasoning_effort={args.effort}", "--output-schema", str(schema),
                            "--json", "--output-last-message", str(run / "reply.json"), "-"]
                 exit_code = review_runs.run(command, prompt, run, events, stderr, args.timeout)
@@ -675,8 +685,8 @@ def submit_parser() -> argparse.ArgumentParser:
     parser.add_argument("model", help="a model name, or default for the one Codex is set to")
     parser.add_argument("effort")
     parser.add_argument("--timeout", type=int, default=2400, help="seconds (default 2400)")
-    parser.add_argument("--sandbox", choices=["read-only", "workspace-write"], default="read-only",
-                        help="Codex's sandbox; workspace-write lets it run tests that write files")
+    parser.add_argument("--sandbox", choices=["read-only", "workspace-write", CODEX_CONFIG], default="read-only",
+                        help="workspace-write lets Codex run tests that write files; config uses the sandbox Codex is set to")
     parser.add_argument("--subject", help="the mechanism under review; rounds count per subject")
     parser.add_argument("--sweep", type=Path, help="the class sweep, required from round 2")
     parser.add_argument("--rca", type=Path, help="the RCA over every earlier round, required from round 3")
@@ -836,7 +846,7 @@ def check_cli(argv: list[str]) -> int:
         raise ValueError(f"{args.review_id} asked for a recommendation, so it has no findings.")
     reply = structured_reply(artifact_text(run / "reply.json"), REVIEW)
     if args.command == "quotes":
-        return quotes(reply["findings"], Path(binding["repository"]), binding["head"])
+        return quotes(reply["findings"], functools.partial(committed, Path(binding["repository"]), binding["head"]))
     return verdicts(reply["fix_verdicts"], [i for i in args.ids.split(",") if i])
 
 

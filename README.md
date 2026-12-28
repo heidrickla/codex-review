@@ -52,7 +52,7 @@ Prompts, answers and round counts stay on your computer, in `~/.local/state/clau
 - The files are fingerprinted before and after. If they changed while Codex was reading, the review is marked stale.
 - If Codex reports that OpenAI switched to another model, you are told.
 - The prompt is scanned for passwords, keys and tokens before it is sent.
-- Codex runs in a read-only sandbox unless you allow more.
+- Codex runs in a read-only sandbox unless you choose another.
 
 ## Rounds
 

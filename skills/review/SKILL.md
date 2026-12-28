@@ -21,7 +21,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_evidence.py" submit <review-id> <r
 
 - Run it in the background and wait for it to finish. It takes from a few minutes to about 20, and stops at 40 (`--timeout <seconds>`).
 - `<review-id>` is new for each run, such as `login-r1`. `<mechanism>` names the code under review, such as `login`, and stays the same across rounds.
-- Codex runs in a read-only sandbox. `--sandbox workspace-write` lets it run tests that write files; use it only when the user agrees.
+- Codex runs in a read-only sandbox. `--sandbox workspace-write` lets it run tests that write files; use it only when the user agrees. `--sandbox config` uses the sandbox the user has set in Codex's own config, which may be none; use it only when the user asks for it.
 - If it refuses, it says why. A secret shape in the prompt is named by line: remove the secret, do not work around the scan.
 
 ## Check the answer

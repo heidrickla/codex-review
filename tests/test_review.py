@@ -146,7 +146,45 @@ class Rounds(Case):
                 pass
 
 
+STARTED = [{"type": "thread.started", "thread_id": "t"}, {"type": "error", "message": "collab spawn failed"}, {"type": "turn.started"},
+           {"type": "item.completed", "item": {"type": "command_execution", "command": "cat a.py"}}]
+COMPLETED = {"type": "turn.completed"}
+RESTRICTED = {"type": "turn.failed", "error": {"message": "This content was flagged for possible cybersecurity risk. Try rephrasing."}}
+
+
 class Outcome(Case):
+    def test_each_way_a_run_ends_has_its_status(self) -> None:
+        answer, failed = json.dumps(REPLY), {"type": "turn.failed", "error": {"message": "Closed; token=synthetic-value\nprompt text"}}
+        for name, events, reply, stderr, exit_code, status, stage, reason in (
+                ("restricted", [*STARTED, RESTRICTED], "", "", "1", "review_restricted", "turn.failed", "flagged"),
+                ("restricted with a reply", [*STARTED, RESTRICTED], answer, "", "0", "review_restricted", "turn.failed", "flagged"),
+                ("completed", [*STARTED, COMPLETED], answer, "", "0", "completed", "reply.parsed", ""),
+                ("completed, then a failed exit", [*STARTED, COMPLETED], answer, "", "1", "unfinished", "turn.completed", "exit 1"),
+                ("not started", [], "", "codex: command not found", "127", "launch_failed", "submission", "127"),
+                ("no reply", [*STARTED, COMPLETED], "", "", "0", "result_missing", "turn.completed", "missing"),
+                ("a reply without its fields", [*STARTED, COMPLETED], '{"findings":[]}', "", "0", "result_missing", "turn.completed", "invalid"),
+                ("timed out", STARTED, answer, "Earlier retry\nError: closed. " + "x" * 400 + '\n"token": "synthetic-value"\n', "124",
+                 "unfinished", "command.completed", "124). Error: closed."),
+                ("timed out before it began", [], "", "", "124", "unfinished", "submission", "124"),
+                ("login revoked", STARTED, "", "\x1b[31mError: The refresh token was revoked. refresh_token=synthetic-value.\x1b[0m\n", "1",
+                 "auth_revoked", "command.completed", "Error: The refresh token was revoked. [redacted]"),
+                ("failed turn", [*STARTED, failed], "", "", "1", "turn_failed", "turn.failed", "Closed")):
+            with self.subTest(name):
+                files = [self.tmp / f for f in ("events", "reply", "stderr")]
+                for path, text in zip(files, ("\n".join(map(json.dumps, events)), reply, stderr)):
+                    path.write_text(text, encoding="utf-8")
+                got = ev.run_status("a", *files, exit_code)
+                self.assertEqual((got["status"], got["last_proven_stage"]), (status, stage))
+                self.assertIn(reason, got["reason"])
+                self.assertLessEqual(len(got["reason"]), 300)
+                self.assertNotRegex(got["reason"], "synthetic-value|prompt text|Earlier retry")
+                self.assertEqual("finding_count" in got, status == "completed")
+
+    def test_a_finding_must_name_the_use_that_reaches_it(self) -> None:
+        silent = {key: value for key, value in FINDING.items() if key != "ordinary_trigger"}
+        with self.assertRaises(ValueError):
+            ev.structured_reply(json.dumps({**REPLY, "findings": [silent]}), ev.REVIEW)
+
     def test_the_answer_must_be_of_the_kind_asked_for(self) -> None:
         for name, reply, schema, status in (("a", REPLY, ev.REVIEW, "completed"), ("b", DECISION, ev.CONSULT, "completed"),
                                             ("c", DECISION, ev.REVIEW, "result_missing"), ("d", REPLY, ev.CONSULT, "result_missing")):
@@ -166,7 +204,7 @@ class Outcome(Case):
 
     def test_quotes_are_read_from_the_reviewed_commit(self) -> None:
         self.kept("a", REPLY)
-        (self.repo / "a.py").write_text("edited since\n", encoding="utf-8")
+        self.commit(self.repo, "changed since\n")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(ev.check_cli(["quotes", "a"]), 0)
 
@@ -174,7 +212,8 @@ class Outcome(Case):
         outside = self.tmp / "x"
         outside.write_text("one\n", encoding="utf-8")
         for file in (str(outside), "../x", ""):
-            self.assertEqual(ev.check_quote(self.repo, "HEAD", {**FINDING, "file": file}), "file-missing")
+            self.assertIsNone(ev.committed(self.repo, "HEAD", file))
+        self.assertEqual(ev.check_quote(FINDING, None), "file-missing")
 
     def test_one_verdict_does_not_answer_two_findings(self) -> None:
         closed = {"id": "F1", "verdict": "closed", "gap_root_cause": ""}
@@ -187,12 +226,11 @@ class Outcome(Case):
 
     def test_a_quote_is_found_by_where_it_starts(self) -> None:
         lines = [f"line {n} text" for n in range(1, 41)]
-        self.commit(self.repo, "\n".join(lines))
         for line, quote, said in ((3, "line 3 text", "at-line"), (3, "line   3\ttext", "at-line"), (6, "line 3 text", "at-line"),
                                   (7, "line 3 text", "moved (line 3)"), (3, "\n".join(lines[2:30]), "at-line"),
                                   (3, "3 text\nline 4", "at-line"), (3, "line 99", "not-found"), (3, " ", "not-found (no quote)")):
             with self.subTest(line=line, quote=quote[:20]):
-                self.assertEqual(ev.check_quote(self.repo, "HEAD", {**FINDING, "line": line, "quote": quote}), said)
+                self.assertEqual(ev.check_quote({**FINDING, "line": line, "quote": quote}, "\n".join(lines)), said)
 
     def test_a_consult_has_no_findings_to_check(self) -> None:
         self.kept("a", DECISION, schema=ev.CONSULT)
@@ -216,20 +254,29 @@ class Setup(Case):
         self.assertEqual(ev.state_dir().stat().st_mode & 0o777, 0o700)
 
 
-class Submit(Case):
-    def submit(self, text: str = "Review it.") -> dict:
+class Submission(Case):
+    """A review sent to a stand-in that ends as `ending` says."""
+
+    ending: dict = COMPLETED
+
+    def submit(self, *options: object, review_id: str = "a", text: str = "Review it.", effort: str = "low") -> dict:
         prompt = self.tmp / "p.md"
         prompt.write_text(text, encoding="utf-8")
-        args = ev.submit_parser().parse_args(["a", str(self.repo), "HEAD", "HEAD", str(prompt), "default", "low", "--consult"])
+        args = ev.submit_parser().parse_args([review_id, str(self.repo), "HEAD", "HEAD", str(prompt), "default", effort,
+                                              *map(str, options or ["--consult"])])
         with mock.patch.object(ev, "check_requirements"), mock.patch.object(ev, "codex_command", return_value=["codex"]), \
                 mock.patch.object(review_runs, "run", side_effect=self.codex) as self.launched:
             return ev.submit(args)
 
     def codex(self, command: list[str], prompt: bytes, run: Path, events, _stderr, _timeout) -> str:
-        events.write(b'{"type":"turn.completed"}')
-        (run / "reply.json").write_text(json.dumps(DECISION), encoding="utf-8")
-        return "0"
+        self.sent = prompt.decode()
+        events.write("\n".join(map(json.dumps, [*STARTED, self.ending])).encode())
+        reply = DECISION if command[command.index("--output-schema") + 1].endswith(ev.CONSULT) else REPLY
+        (run / "reply.json").write_text(json.dumps(reply), encoding="utf-8")
+        return "0" if self.ending is COMPLETED else "1"
 
+
+class Submit(Submission):
     def test_a_retry_returns_the_first_answer_and_another_question_needs_a_new_id(self) -> None:
         self.assertEqual(self.submit()["status"], "completed")
         self.assertNotIn("-m", self.launched.call_args.args[0])
@@ -237,12 +284,104 @@ class Submit(Case):
         self.assertEqual(self.submit()["status"], "completed")
         self.launched.assert_not_called()
         with self.assertRaisesRegex(ValueError, "new ID"):
-            self.submit("Something else.")
+            self.submit(text="Something else.")
+
+    def test_a_declined_or_interrupted_review_is_not_sent_again(self) -> None:
+        self.ending = RESTRICTED
+        self.assertEqual(self.submit()["status"], "review_restricted")
+        self.assertEqual(self.submit()["status"], "review_restricted")
+        self.launched.assert_not_called()
+        (ev.run_directory("a") / "events.jsonl").write_text(json.dumps(STARTED[0]), encoding="utf-8")
+        (ev.run_directory("a") / "exit-code").unlink()
+        self.assertEqual(self.submit()["status"], "unfinished")
+        self.launched.assert_not_called()
+
+    def test_the_sandbox_is_read_only_unless_chosen(self) -> None:
+        for review_id, options, passed in (("a", [], ["read-only"]), ("b", ["--sandbox", "workspace-write"], ["workspace-write"]),
+                                           ("c", ["--sandbox", "config"], [])):
+            with self.subTest(options):
+                self.submit("--consult", *options, review_id=review_id)
+                command = self.launched.call_args.args[0]
+                self.assertEqual([command[i + 1] for i, word in enumerate(command) if word == "--sandbox"], passed)
+                self.assertFalse([word for word in command if "sandbox" in word and word != "--sandbox"])
 
     def test_a_checkout_that_moves_during_preparation_is_not_sent(self) -> None:
         with mock.patch.object(ev, "fingerprint", side_effect=["before", "after"]), self.assertRaisesRegex(ValueError, "changed while"):
             self.submit()
         self.launched.assert_not_called()
+
+
+class Tiers(Submission):
+    """What each round asks for, through submit."""
+
+    def round(self, n: int, *options: object, effort: str = "high") -> dict:
+        return self.submit("--subject", "login", *options, review_id=f"r{n}", effort=effort)
+
+    def rounds(self, count: int, head: str = "HEAD") -> None:
+        ledger = ev.subject_ledger("login")
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        head = git(self.repo, "rev-parse", head)
+        ledger.write_text("".join(json.dumps({"review_id": f"r{n}", "round": n, "head": head, "run": str(self.tmp / "gone"), "status": "completed"})
+                                  + "\n" for n in range(1, count + 1)), encoding="utf-8")
+
+    def evidence(self, rounds: int, *, goal: bool = True) -> list[object]:
+        sweep, rca = self.tmp / "sweep", self.tmp / "rca"
+        sweep.write_text("Root cause: x\nCommand: echo a.py:1\nSite: a.py:1 owner\n", encoding="utf-8")
+        rca.write_text(" ".join(f"r{n}" for n in range(1, rounds + 1)) + " missed it\nRedesign: one owner\n"
+                       + ("Goal: g\nNeeded: n\n" if goal else ""), encoding="utf-8")
+        return ["--sweep", sweep, "--rca", rca]
+
+    def refused(self, why: str, n: int, *options: object, effort: str = "high") -> None:
+        with self.assertRaisesRegex(ValueError, why):
+            self.round(n, *options, effort=effort)
+        self.launched.assert_not_called()
+        self.assertFalse(ev.run_directory(f"r{n}").exists())
+
+    def test_the_second_round_needs_a_sweep_and_carries_the_first(self) -> None:
+        self.round(1)
+        self.assertNotIn("ROUND", self.sent)
+        self.refused("needs --sweep", 2)
+        self.round(2, *self.evidence(1)[:2])
+        self.assertIn("ROUND 2 ON SUBJECT login", self.sent)
+        self.assertIn("r1/F1: t; root cause: two owners", self.sent)
+
+    def test_only_a_round_codex_finished_counts(self) -> None:
+        self.ending = RESTRICTED
+        self.round(1)
+        self.ending = COMPLETED
+        self.submit("--consult", review_id="asked")
+        self.round(2)
+        self.assertNotIn("ROUND", self.sent)
+        self.refused("Round 2 .*needs --sweep", 3)
+
+    def test_the_third_round_needs_an_rca_over_the_earlier_ones(self) -> None:
+        self.rounds(2)
+        self.refused("needs --rca", 3, *self.evidence(2)[:2])
+        self.refused("does not name r2", 3, *self.evidence(1))
+        self.round(3, *self.evidence(2, goal=False))
+        self.assertIn("Redesign: one owner", self.sent)
+
+    def test_the_fourth_round_is_strict(self) -> None:
+        self.rounds(3)
+        self.refused("high effort", 4, *self.evidence(3), effort="low")
+        self.refused("Goal:", 4, *self.evidence(3, goal=False))
+        self.round(4, *self.evidence(3))
+        self.assertIn("STRICT ROUND", self.sent)
+
+    def test_from_the_sixth_round_the_fix_shrinks_the_code_and_silences_no_lint(self) -> None:
+        self.rounds(5)
+        self.commit(self.repo, "one\ntwo\nthree\nfour\n")
+        self.refused("adds 1 lines", 6, *self.evidence(5))
+        self.commit(self.repo, "one  # noqa\n")
+        self.refused("lint suppressions", 6, *self.evidence(5))
+        self.commit(self.repo, "one\n")
+        self.round(6, *self.evidence(5))
+
+    def test_the_tenth_round_needs_the_users_words(self) -> None:
+        self.rounds(9, self.commit(self.repo, "one\n" * 9))
+        self.commit(self.repo, "one\n")
+        self.refused("too complicated to fix", 10, *self.evidence(9))
+        self.round(10, *self.evidence(9), "--user-approval", "One more.")
 
 
 class Skills(unittest.TestCase):
